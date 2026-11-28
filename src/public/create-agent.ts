@@ -551,11 +551,11 @@ function createSession(deps: SessionDeps): Session {
     id: conversationId,
     userId,
 
-    send(input: string | SessionInput): AsyncIterable<AcpStreamMessage> {
+    async *send(input: string | SessionInput): AsyncIterable<AcpStreamMessage> {
       abortController = new AbortController()
       const isContinuation = hasStarted
       hasStarted = true
-      return runClaudeQuery({
+      return yield* runClaudeQuery({
         config,
         input,
         abortController,
