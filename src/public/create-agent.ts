@@ -658,25 +658,28 @@ function createSession(deps: SessionDeps): Session {
       const entries = await driver.loadEntriesByMessageIds({ projectKey, sessionId: conversationId }, messageIds)
       if (!entries || entries.length === 0) return []
 
-      // 3. 构建 messageId → entry 映射
-      const entryMap = new Map<string, Record<string, unknown>>()
+      // 3. 同一 messageId 可对应多条 entry，按写入顺序合并 parts
+      const partsByMessageId = new Map<string, MessagePart[]>()
       for (const entry of entries) {
         const sdkMsg = entry as Record<string, unknown>
         if (!sdkMsg || typeof sdkMsg !== 'object') continue
         const messageId = (sdkMsg.message as { id?: string })?.id || (entry as { uuid?: string }).uuid
-        if (messageId) {
-          entryMap.set(messageId, sdkMsg)
+        if (!messageId) continue
+
+        const parts = extractMessageParts(sdkMsg)
+        const existingParts = partsByMessageId.get(messageId)
+        if (existingParts) {
+          existingParts.push(...parts)
+        } else {
+          partsByMessageId.set(messageId, parts)
         }
       }
 
       // 4. 用元数据顺序组装 MessageRecord
       const result: MessageRecord[] = []
       for (const meta of metas) {
-        const sdkMsg = entryMap.get(meta.messageId)
-        if (!sdkMsg) continue
-
-        const parts = extractMessageParts(sdkMsg)
-        if (parts.length === 0) continue
+        const parts = partsByMessageId.get(meta.messageId)
+        if (!parts?.length) continue
 
         result.push({
           id: meta.messageId,
