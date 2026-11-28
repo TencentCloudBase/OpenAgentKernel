@@ -401,6 +401,7 @@ function createSession(deps: SessionDeps): Session {
   const sandboxRuntime = extractSandboxRuntime(config)
   let sandboxInstance: SandboxInstance | undefined
   let sandboxAcquirePromise: Promise<SandboxInstance> | undefined
+  let sandboxReleasePromise: Promise<void> | undefined
 
   const cloudbaseToolsEnabled = isCloudbaseToolsEnabled(config)
   let cloudbaseMcpServer: SdkMcpServerConfig | undefined
@@ -457,8 +458,10 @@ function createSession(deps: SessionDeps): Session {
         },
       })
     }
-    sandboxInstance = await sandboxAcquirePromise
-    return sandboxInstance
+    const acquiring = sandboxAcquirePromise
+    const instance = await acquiring
+    if (sandboxAcquirePromise === acquiring) sandboxInstance = instance
+    return instance
   }
 
   async function ensureCloudbaseMcp(sandbox: SandboxInstance): Promise<SdkMcpServerConfig | undefined> {
@@ -710,16 +713,19 @@ function createSession(deps: SessionDeps): Session {
     },
 
     async abort(): Promise<void> {
-      abortController?.abort()
-      if (sandboxInstance) {
-        try {
-          await sandboxInstance.release()
-        } catch {
-          // release 失败不影响业务
-        }
+      const acquiring = sandboxAcquirePromise
+      if (acquiring) {
         sandboxInstance = undefined
         sandboxAcquirePromise = undefined
+        const release = acquiring.then((instance) => instance.release()).catch(() => {
+          // 获取或释放失败不影响 abort
+        })
+        sandboxReleasePromise = Promise.all([sandboxReleasePromise, release]).then(() => {})
       }
+      const releasing = sandboxReleasePromise
+      abortController?.abort()
+      await releasing
+      if (sandboxReleasePromise === releasing) sandboxReleasePromise = undefined
     },
 
     /**
@@ -1064,6 +1070,7 @@ async function* runClaudeQuery(args: RunClaudeQueryArgs): AsyncGenerator<AcpStre
   const debug = process.env.OAK_DEBUG === '1'
   try {
     sandbox = await ensureSandbox()
+    if (abortController.signal.aborted) return
     const cloudbaseMcp = sandbox ? await ensureCloudbaseMcp(sandbox) : undefined
 
     // PR #7.0：构造一轮的 hook 本地状态（同 query 内闭包共享）
