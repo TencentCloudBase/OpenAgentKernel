@@ -556,8 +556,6 @@ function createSession(deps: SessionDeps): Session {
 
     send(input: string | SessionInput): AsyncIterable<AcpStreamMessage> {
       abortController = new AbortController()
-      const isContinuation = hasStarted
-      hasStarted = true
       return runClaudeQuery({
         config,
         input,
@@ -565,7 +563,8 @@ function createSession(deps: SessionDeps): Session {
         sessionId: conversationId,
         conversationId,
         userId,
-        isContinuation,
+        get isContinuation() { return hasStarted },
+        onQueryStarted: () => { hasStarted = true },
         ensureSandbox,
         ensureCloudbaseMcp,
         ensureSnapshotBootstrap,
@@ -1023,6 +1022,7 @@ interface RunClaudeQueryArgs {
   conversationId: string
   userId: string
   isContinuation: boolean
+  onQueryStarted?: () => void
   ensureSandbox: () => Promise<SandboxInstance | undefined>
   ensureCloudbaseMcp: (sandbox: SandboxInstance) => Promise<SdkMcpServerConfig | undefined>
   /** Spec B(Task 8):首次 send 时执行 snapshot bootstrap(restore)*/
@@ -1046,7 +1046,6 @@ async function* runClaudeQuery(args: RunClaudeQueryArgs): AsyncGenerator<AcpStre
     sessionId,
     conversationId,
     userId,
-    isContinuation,
     ensureSandbox,
     ensureCloudbaseMcp,
     ensureSnapshotBootstrap,
@@ -1070,7 +1069,10 @@ async function* runClaudeQuery(args: RunClaudeQueryArgs): AsyncGenerator<AcpStre
   const debug = process.env.OAK_DEBUG === '1'
   try {
     sandbox = await ensureSandbox()
-    if (abortController.signal.aborted) return
+    if (abortController.signal.aborted) {
+      yield { sessionUpdate: 'agent_phase', phase: 'idle', timestamp: Date.now() }
+      return
+    }
     const cloudbaseMcp = sandbox ? await ensureCloudbaseMcp(sandbox) : undefined
 
     // PR #7.0：构造一轮的 hook 本地状态（同 query 内闭包共享）
@@ -1145,7 +1147,7 @@ async function* runClaudeQuery(args: RunClaudeQueryArgs): AsyncGenerator<AcpStre
     const sdkOptions = {
       ...options,
       abortController,
-      ...(isContinuation ? { resume: sessionId } : { sessionId }),
+      ...(args.isContinuation ? { resume: sessionId } : { sessionId }),
       // ── 诊断:捕获 claude CLI 子进程的 stderr ──────────────────────
       // 这是定位"收不到 stream event"的头号信号。默认 SDK 把子进程 stderr 设为
       // "ignore",CLI 若在启动阶段崩溃(HOME 不可写 / root+bypassPermissions 被拒 /
@@ -1165,6 +1167,7 @@ async function* runClaudeQuery(args: RunClaudeQueryArgs): AsyncGenerator<AcpStre
     }
 
     q = claudeQuery({ prompt: promptStream as never, options: sdkOptions })
+    args.onQueryStarted?.()
     const adapter = config.streamAdapter ?? new AcpStreamAdapter()
     yield* adapter.adapt(q, {
       conversationId,

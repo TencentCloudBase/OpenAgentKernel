@@ -54,14 +54,19 @@ describe('Session.abort sandbox cleanup', () => {
       return pending.promise
     })
 
-    const running = drain(session.send('hello'))
+    const stream = session.send('hello')[Symbol.asyncIterator]()
+    const running = stream.next()
     await started.promise
     const aborting = session.abort()
     pending.resolve(sandbox)
     await aborting
 
     expect(sandbox.release).toHaveBeenCalledTimes(1)
-    await running
+    expect(await running).toMatchObject({
+      done: false,
+      value: { sessionUpdate: 'agent_phase', phase: 'idle' },
+    })
+    expect(await stream.next()).toMatchObject({ done: true })
     expect(query).not.toHaveBeenCalled()
 
     await session.abort()
@@ -90,6 +95,8 @@ describe('Session.abort sandbox cleanup', () => {
     await drain(session.send('try again'))
     expect(acquire).toHaveBeenCalledTimes(2)
     expect(query).toHaveBeenCalledTimes(1)
+    expect(query.mock.calls[0][0].options.sessionId).toBe(session.id)
+    expect(query.mock.calls[0][0].options.resume).toBeUndefined()
     await session.abort()
     expect(sandbox.release).toHaveBeenCalledTimes(1)
   })
